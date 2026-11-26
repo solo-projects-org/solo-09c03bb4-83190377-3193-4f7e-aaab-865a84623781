@@ -1,0 +1,49 @@
+{# 问题清单渲染宏：引擎产出的 config.issues / candidate endpoints 共用 #}
+{% macro issue_panel(issues, labels) %}
+  {% if issues %}
+    <div class="issues">
+      {% for cat, data in issues.items() %}
+        <div class="issue-cat">
+          <div class="issue-cat-title">{{ labels.get(cat, cat) }}
+            <span class="issue-count">共 {{ data['items'] | sum(attribute='occurrences') if data['items'] else 0 }} 行次{% if data.dropped %}，另有 {{ data.dropped }} 个不同键超出展示上限{% endif %}</span>
+          </div>
+          <ul class="issue-list">
+            {% for it in data['items'] %}
+              <li>
+                {% if cat == 'missing_attribution' %}
+                  <code>{{ it.meter }}</code> 在归属表中找不到
+                  <span class="muted">（{{ it.occurrences }} 行{% if it.quantity_sum %}，涉及电量合计 {{ it.quantity_sum | fmt }}{% endif %}{% if it.lines %}，行号 {{ it.lines | join(',') }}{% endif %}）</span>
+                {% elif cat == 'missing_factor' %}
+                  <code>{{ it.meter }}</code> → 省份 <code>{{ it.province }}</code> 在对应因子表中找不到因子
+                  <span class="muted">（{{ it.occurrences }} 行{% if it.quantity_sum %}，涉及电量合计 {{ it.quantity_sum | fmt }}{% endif %}{% if it.lines %}，行号 {{ it.lines | join(',') }}{% endif %}）</span>
+                {% elif cat == 'ambiguous_attribution' %}
+                  <code>{{ it.meter }}</code> 对应多个省份：
+                  {% for p in it.provinces %}<code>{{ p }}</code> {% endfor %}
+                {% elif cat == 'invalid_quantity' %}
+                  表号 <code>{{ it.meter }}</code> 的电量值 <code>{{ it.value }}</code> 不是数字
+                  {% if it.lines %}<span class="muted">（行号 {{ it.lines | join(',') }}）</span>{% endif %}
+                {% elif cat == 'invalid_factor_value' %}
+                  省份 <code>{{ it.province }}</code> 的因子无效或冲突
+                  {% if it.examples %}<span class="muted">（如第 {{ it.examples[0].line }} 行值 “{{ it.examples[0].value }}”）</span>{% endif %}
+                  {% if it['values'] %}<span class="muted">（冲突值：{{ it['values'] | join(' / ') }}）</span>{% endif %}
+                {% else %}
+                  {{ it }}
+                {% endif %}
+              </li>
+            {% endfor %}
+          </ul>
+        </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <span class="ok-inline">全部找齐，无缺项</span>
+  {% endif %}
+{% endmacro %}
+
+{% macro endpoint_badge(cfg) %}
+  {% if cfg.ok %}
+    <span class="badge badge-ok">可算 · 总排放 {{ cfg.total | fmt }}</span>
+  {% else %}
+    <span class="badge badge-bad">算不通 · {{ cfg.issues | length }} 类缺项</span>
+  {% endif %}
+{% endmacro %}

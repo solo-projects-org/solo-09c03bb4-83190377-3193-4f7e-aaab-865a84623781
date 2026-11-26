@@ -1,0 +1,70 @@
+{% extends "base.html" %}
+{% from "_macros.html" import issue_panel %}
+{% block title %}更正 · {{ slot_label }}{% endblock %}
+{% block content %}
+
+<div class="crumbs"><a href="{{ url_for('index') }}">全部案例</a> /
+  <a href="{{ url_for('case_detail', case_id=case.id) }}">#{{ case.id }} {{ case.name }}</a> / 更正 {{ slot }}</div>
+
+<h1>更正单表：{{ slot_label }}</h1>
+
+{% if rejected %}
+  <div class="alert alert-error">
+    <b>更正已拒收，原表与原结果未改动（数据库已回滚）。</b>
+    <div>{{ error }}</div>
+  </div>
+{% elif error %}
+  <div class="alert alert-error"><b>更正未生效：</b>{{ error }}</div>
+{% else %}
+  <div class="alert alert-info">直接在下面修改 CSV 文本，或在页尾选择修订后的 CSV 文件替换。提交后会重算并替换整份解释；若新旧任一端算不通或重算失败，更正将被拒收并保留原表、原结果。</div>
+{% endif %}
+
+{% if candidate_result and not candidate_result.endpoints_ok %}
+  <section class="card candidate-box">
+    <h3>您提交内容的试算体检（未保存）</h3>
+    <div class="grid-2">
+      <div>
+        <h4>修订前 OOO：
+          {% if candidate_result.endpoints.old.ok %}<span class="badge badge-ok">可算 · {{ candidate_result.endpoints.old.total | fmt }}</span>
+          {% else %}<span class="badge badge-bad">算不通</span>{% endif %}
+        </h4>
+        {{ issue_panel(candidate_result.endpoints.old.issues, candidate_result.issue_labels) }}
+      </div>
+      <div>
+        <h4>修订后 NNN：
+          {% if candidate_result.endpoints.new.ok %}<span class="badge badge-ok">可算 · {{ candidate_result.endpoints.new.total | fmt }}</span>
+          {% else %}<span class="badge badge-bad">算不通</span>{% endif %}
+        </h4>
+        {{ issue_panel(candidate_result.endpoints.new.issues, candidate_result.issue_labels) }}
+      </div>
+    </div>
+  </section>
+{% endif %}
+
+<section class="card">
+  <form method="post" action="{{ url_for('table_correct', case_id=case.id, slot=slot) }}" class="edit-form">
+    <input type="hidden" name="mode" value="text">
+    <div class="edit-head">
+      <label for="csv_text"><b>CSV 内容（{{ slot }}）</b></label>
+      <span class="muted small">当前已保存 {{ slot_row.n_rows }} 行；下面{% if rejected or error %}保留的是您刚提交、被拒收的内容{% else %}是数据库中的当前内容{% endif %}。</span>
+    </div>
+    <textarea id="csv_text" name="csv_text" class="csv-editor" spellcheck="false">{{ text_value }}</textarea>
+    <div class="form-row">
+      <button type="submit" class="btn btn-primary btn-lg">解析并重算，接受更正</button>
+      <a class="btn" href="{{ url_for('case_detail', case_id=case.id) }}#sec-tables">取消，返回案例</a>
+      <a class="btn btn-ghost" href="{{ url_for('table_raw', case_id=case.id, slot=slot) }}">下载当前已保存的 CSV</a>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h3>用本地 CSV 文件替换这一张表</h3>
+  <form method="post" action="{{ url_for('table_correct', case_id=case.id, slot=slot) }}"
+        enctype="multipart/form-data" class="form-row">
+    <input type="hidden" name="mode" value="file">
+    <input type="file" name="csv_file" accept=".csv,text/csv" required>
+    <button type="submit" class="btn btn-primary">上传替换并重算</button>
+  </form>
+</section>
+
+{% endblock %}

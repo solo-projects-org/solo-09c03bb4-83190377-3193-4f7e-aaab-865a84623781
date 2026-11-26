@@ -1,0 +1,8 @@
+# 运行期 SQLite 数据与 Python 缓存不入库
+data/
+*.db
+*.db-journal
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/

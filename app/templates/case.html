@@ -1,0 +1,323 @@
+{% extends "base.html" %}
+{% from "_macros.html" import issue_panel, endpoint_badge %}
+{% block title %}{{ case.name }} · 盘查解释{% endblock %}
+{% block content %}
+
+<div class="case-head">
+  <div>
+    <div class="crumbs"><a href="{{ url_for('index') }}">全部案例</a> / #{{ case.id }}</div>
+    <h1>{{ case.name }}</h1>
+    <div class="muted small">建立于 {{ case.created_at }}{% if case.sample_set %} · 样例 <span class="tag">{{ case.sample_set }}</span>{% endif %}</div>
+  </div>
+  <form method="post" action="{{ url_for('case_delete', case_id=case.id) }}"
+        onsubmit="return confirm('确定删除该案例及其 SQLite 数据？');">
+    <button class="btn btn-danger-ghost" type="submit">删除案例</button>
+  </form>
+</div>
+
+<nav class="anchor-nav">
+  <a href="#sec-overview">新旧总差</a>
+  <a href="#sec-allocation">分摊结果</a>
+  <a href="#sec-orders">6 种顺序明细</a>
+  <a href="#sec-configs">8 种版本组合体检</a>
+  <a href="#sec-mismatch">对不上的组合与缺项</a>
+  <a href="#sec-tables">六张表 / 更正单表</a>
+</nav>
+
+{% if not result %}
+  <div class="alert alert-error">该案例还没有计算结果。</div>
+{% else %}
+
+<!-- ============ 1. 总览 / 新旧总差 ============ -->
+<section class="card" id="sec-overview">
+  <h2>新旧排放总差</h2>
+  <div class="overview-grid">
+    <div class="endpoint-box">
+      <div class="endpoint-title">修订前端点（电量旧 · 归属旧 · 因子旧）</div>
+      {% set oldc = result.endpoints.old %}
+      {% if oldc.ok %}
+        <div class="big-num">{{ oldc.total | fmt }}</div>
+        <div class="muted small">{{ oldc.row_count }} 条电量明细全部找齐</div>
+      {% else %}
+        <div class="big-num bad">算不通</div>
+        <div class="muted small">{{ oldc.row_count }} 条明细中存在缺项，见下方清单</div>
+      {% endif %}
+    </div>
+    <div class="delta-box">
+      <div class="endpoint-title">新 − 旧 总差</div>
+      {% if result.total_delta is not none %}
+        {% set d = result.total_delta | decimal %}
+        <div class="big-delta {{ 'delta-up' if d > 0 else ('delta-down' if d < 0 else '') }}">
+          {{ result.total_delta | fmt(3, true) }}
+        </div>
+        <div class="muted small">正数=修订后排放增加，负数=减少</div>
+      {% else %}
+        <div class="big-num bad">无法给出</div>
+        <div class="muted small">新旧任一端点算不通，先更正下方单表</div>
+      {% endif %}
+    </div>
+    <div class="endpoint-box">
+      <div class="endpoint-title">修订后端点（电量新 · 归属新 · 因子新）</div>
+      {% set newc = result.endpoints.new %}
+      {% if newc.ok %}
+        <div class="big-num">{{ newc.total | fmt }}</div>
+        <div class="muted small">{{ newc.row_count }} 条电量明细全部找齐</div>
+      {% else %}
+        <div class="big-num bad">算不通</div>
+        <div class="muted small">{{ newc.row_count }} 条明细中存在缺项，见下方清单</div>
+      {% endif %}
+    </div>
+  </div>
+  <details class="endpoint-issues">
+    <summary>查看两个端点的缺项明细</summary>
+    <div class="grid-2">
+      <div><h4>修订前 OOO</h4>{{ issue_panel(oldc.issues, result.issue_labels) }}</div>
+      <div><h4>修订后 NNN</h4>{{ issue_panel(newc.issues, result.issue_labels) }}</div>
+    </div>
+  </details>
+  <p class="muted small io-audit">
+    读取审计：{{ result.io_audit.statement or '一次重算中每份电量明细只读一遍' }}
+    （q_old 遍历 {{ result.io_audit.q_old_passes }} 次，q_new 遍历 {{ result.io_audit.q_new_passes }} 次；计算时间 {{ result.computed_at }}）
+    · <a href="{{ url_for('case_result_json', case_id=case.id) }}" target="_blank">查看完整结果 JSON</a>
+  </p>
+</section>
+
+<!-- ============ 2. 分摊结果 ============ -->
+<section class="card" id="sec-allocation">
+  <h2>各表贡献（仅平均可用顺序）</h2>
+  {% if result.usable_count > 0 and result.contributions %}
+    <p>共有 <b class="ok-text">{{ result.usable_count }}</b> / 6 种顺序全程找得齐归属和因子。
+       每张表的贡献 = 它在这 {{ result.usable_count }} 种顺序中换入时边际排放差的平均值。</p>
+    <div class="contrib-grid">
+      {% for t in ['q', 'a', 'f'] %}
+        {% set c = result.contributions[t] %}
+        {% set cd = c.avg | decimal %}
+        <div class="contrib-card contrib-{{ t }}">
+          <div class="contrib-head"><span class="contrib-name">{{ c.label }}修订贡献</span>
+            <span class="contrib-tag">表 {{ t | upper }}</span></div>
+          <div class="contrib-num {{ 'delta-up' if cd > 0 else ('delta-down' if cd < 0 else '') }}">{{ c.avg | fmt(3, true) }}</div>
+          <div class="contrib-share">占总差
+            {% if result.total_delta is not none and result.total_delta | decimal != 0 %}
+              {{ c.avg | pct(result.total_delta) }}
+            {% else %}—{% endif %}
+          </div>
+          <details class="per-order">
+            <summary>各可用顺序中的换入差额</summary>
+            <ul>
+              {% for v in c['values'] %}
+                <li><span class="muted small">{{ c.orders[loop.index0] }}</span>
+                  <span class="num">{{ v | fmt(6, true) }}</span></li>
+              {% endfor %}
+            </ul>
+          </details>
+        </div>
+      {% endfor %}
+    </div>
+    <p class="reconcile">
+      勾稽：三项平均之和 = <b>{{ result.allocation_sum | fmt(6) }}</b>，
+      新旧总差 = <b>{{ result.total_delta | fmt(6) }}</b>
+      <span class="muted">（每种可用顺序的三步边际差首尾相接，之和恰好等于新−旧总差；按同一组可用顺序平均后仍然相等，显示上的细微差异仅来自四舍五入）</span>
+    </p>
+  {% else %}
+    <div class="alert alert-warn big-alert">
+      <b>没有可用顺序，本次不分摊。</b>
+      <div>6 种换表顺序在中途都会遇到“表号找不到归属”或“省份找不到因子”的组合，
+           因此不计算各表贡献的平均值。请查看下方
+           <a href="#sec-mismatch">对不上的组合与缺项</a>，或直接
+           <a href="#sec-tables">更正某一张表</a> 后整份解释会自动重算替换。</div>
+    </div>
+  {% endif %}
+</section>
+
+<!-- ============ 3. 六种顺序 ============ -->
+<section class="card" id="sec-orders">
+  <h2>6 种换入顺序与每步排放差</h2>
+  <p class="muted small">每格显示该步达成的版本组合与总排放；换入差额 = 本格总排放 − 前一格总排放。任一步“算不通”，整种顺序即不可用。</p>
+  <div class="table-scroll">
+    <table class="order-table">
+      <thead>
+        <tr><th>换入顺序</th><th>起点</th><th>第 1 步</th><th>第 2 步</th><th>第 3 步</th><th>结论</th></tr>
+      </thead>
+      <tbody>
+        {% for o in result.orders %}
+        <tr class="{{ 'order-usable' if o.usable else 'order-bad' }}">
+          <td class="nowrap"><b>{{ o.order_label }}</b></td>
+          {% for st in o.steps %}
+            {% set cfg = result.configs[st.code] %}
+            <td>
+              <div class="step-code">{{ st.code }} · {{ cfg.label.split(' · ') | map('replace', '电量','') | map('replace', '归属','') | map('replace', '因子','') | join('/') }}</div>
+              {% if cfg.ok %}
+                <div class="num">{{ cfg.total | fmt }}</div>
+                {% if st.marginal is not none %}
+                  <div class="step-marginal {{ 'delta-up' if (st.marginal | decimal) > 0 else ('delta-down' if (st.marginal | decimal) < 0 else '') }}">
+                    Δ {{ st.marginal | fmt(3, true) }}
+                  </div>
+                {% endif %}
+              {% else %}
+                <div class="badge badge-bad">算不通</div>
+                <div class="muted tiny">
+                  {% for cat, data in cfg.issues.items() %}
+                    {{ result.issue_labels[cat].split('（')[0] }} {{ data['items'] | sum(attribute='occurrences') if data['items'] else 0 }}{% if not loop.last %}；{% endif %}
+                  {% endfor %}
+                </div>
+              {% endif %}
+            </td>
+          {% endfor %}
+          <td>
+            {% if o.usable %}<span class="badge badge-ok">可用</span>
+            {% else %}<span class="badge badge-warn">不可用{% if o.failed_step == 0 %}（起点不通）{% elif o.failed_step %}（第 {{ o.failed_step }} 步断）{% endif %}</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ============ 4. 八种配置体检 ============ -->
+<section class="card" id="sec-configs">
+  <h2>8 种旧/新混合版本组合体检</h2>
+  <div class="config-grid">
+    {% for code in ['OOO','OON','ONO','ONN','NOO','NON','NNO','NNN'] %}
+      {% set cfg = result.configs[code] %}
+      <div class="config-card {{ 'cfg-ok' if cfg.ok else 'cfg-bad' }}">
+        <div class="config-head">
+          <span class="config-code">{{ code }}</span>
+          {{ endpoint_badge(cfg) }}
+        </div>
+        <div class="muted small">{{ cfg.label }}</div>
+        {% if not cfg.ok %}
+          <details {% if code in ['OOO','NNN'] %}open{% endif %}>
+            <summary class="small">缺项明细</summary>
+            {{ issue_panel(cfg.issues, result.issue_labels) }}
+          </details>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+<!-- ============ 5. 对不上的组合 / 缺项 ============ -->
+<section class="card" id="sec-mismatch">
+  <h2>对不上的组合与缺项（键级对账）</h2>
+
+  <h3>电量表 ↔ 归属表（按表号）</h3>
+  <div class="table-scroll">
+    <table class="data-table mismatch-table">
+      <thead><tr><th>版本组合</th><th>有电量、无归属的表号（阻断计算）</th><th>归属表有、但该电量版本没用到的表号（提示）</th></tr></thead>
+      <tbody>
+        {% for p in result.mismatch.q_a %}
+        <tr>
+          <td class="nowrap">电量{{ version_labels[p.q_version] }} × 归属{{ version_labels[p.a_version] }}</td>
+          <td>
+            {% if p.q_only['items'] %}
+              {% for k in p.q_only['items'] %}<code class="key-bad">{{ k }}</code> {% endfor %}
+              <span class="muted small">共 {{ p.q_only.count }} 个{% if p.q_only.dropped %}，仅显示前 100{% endif %}</span>
+            {% else %}<span class="ok-text">完全对得上</span>{% endif %}
+          </td>
+          <td class="muted">
+            {% if p.a_only['items'] %}{% for k in p.a_only['items'] %}<code>{{ k }}</code> {% endfor %}
+              <span class="small">共 {{ p.a_only.count }} 个</span>
+            {% else %}—{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h3>归属表 ↔ 因子表（按省份）</h3>
+  <div class="table-scroll">
+    <table class="data-table mismatch-table">
+      <thead><tr><th>版本组合</th><th>归属用到、但因子表缺失的省份（阻断计算）</th><th>因子表有、但该归属版本没用到的省份（提示）</th></tr></thead>
+      <tbody>
+        {% for p in result.mismatch.a_f %}
+        <tr>
+          <td class="nowrap">归属{{ version_labels[p.a_version] }} × 因子{{ version_labels[p.f_version] }}</td>
+          <td>
+            {% if p.missing_factor['items'] %}
+              {% for k in p.missing_factor['items'] %}<code class="key-bad">{{ k }}</code> {% endfor %}
+              <span class="muted small">共 {{ p.missing_factor.count }} 个{% if p.missing_factor.dropped %}，仅显示前 100{% endif %}</span>
+            {% else %}<span class="ok-text">完全对得上</span>{% endif %}
+          </td>
+          <td class="muted">
+            {% if p.factor_unused['items'] %}{% for k in p.factor_unused['items'] %}<code>{{ k }}</code> {% endfor %}
+              <span class="small">共 {{ p.factor_unused.count }} 个</span>
+            {% else %}—{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <h3>表内数据问题（无效数值 / 一键多值冲突）</h3>
+  <div class="grid-3">
+    {% for slot in slots %}
+      {% set h = result.table_health[slot] %}
+      <div class="health-box">
+        <b class="small">{{ slot_labels[slot] }}</b>
+        {% set ns = namespace(any=false) %}
+        {% if h.invalid_quantity %}
+          {% set ns.any = true %}
+          <div class="small bad-text">无效电量值 {{ h.invalid_quantity | length }} 处：
+            {% for r in h.invalid_quantity[:5] %}<div>第 {{ r.line }} 行 <code>{{ r.meter }}</code>=“{{ r.value }}”</div>{% endfor %}
+          </div>
+        {% endif %}
+        {% if h.invalid_values %}
+          {% set ns.any = true %}
+          <div class="small bad-text">无效因子值：{% for x in h.invalid_values[:5] %}<div><code>{{ x.province }}</code>：{{ x.examples[0].value if x.examples else '' }}</div>{% endfor %}</div>
+        {% endif %}
+        {% if h.conflicts %}
+          {% set ns.any = true %}
+          <div class="small bad-text">键冲突 {{ h.conflicts | length }} 处：
+            {% for c in h.conflicts[:5] %}<div><code>{{ c.meter or c.province }}</code> → {{ (c.provinces or c['values']) | join(' / ') }}</div>{% endfor %}
+          </div>
+        {% endif %}
+        {% if not ns.any %}<div class="small ok-text">无数值/冲突问题</div>{% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</section>
+
+<!-- ============ 6. 六张表 + 更正入口 ============ -->
+<section id="sec-tables">
+  <h2>六张已保存的表（可单独更正某一张）</h2>
+  <div class="tables-grid">
+    {% for slot in slots %}
+      {% set sr = slot_rows[slot] %}
+      <div class="card table-card">
+        <div class="table-card-head">
+          <div>
+            <div class="slot-label">{{ slot_labels[slot] }}</div>
+            <div class="muted tiny">
+              {% if sr.filename %}来源：{{ sr.filename }} · {% endif %}
+              {{ sr.n_rows }} 行 · {{ sr.encoding }} · 更新 {{ sr.updated_at }}
+            </div>
+          </div>
+        </div>
+        <div class="table-scroll preview-scroll">
+          <table class="data-table preview-table">
+            <thead><tr><th>#</th><th>{{ expected_headers[slot_table[slot]][0] }}</th><th>{{ expected_headers[slot_table[slot]][1] }}</th></tr></thead>
+            <tbody>
+              {% for r in previews[slot] %}
+                <tr><td class="muted tiny">{{ r.lineno }}</td><td><code>{{ r.col_key }}</code></td><td>{{ r.col_value }}</td></tr>
+              {% endfor %}
+              {% if sr.n_rows > previews[slot] | length %}
+                <tr><td colspan="3" class="muted tiny">… 其余 {{ sr.n_rows - previews[slot] | length }} 行从略，可在编辑页查看/修改全部</td></tr>
+              {% endif %}
+            </tbody>
+          </table>
+        </div>
+        <div class="table-actions">
+          <a class="btn btn-primary btn-small" href="{{ url_for('table_edit', case_id=case.id, slot=slot) }}">更正此表</a>
+          <a class="btn btn-small" href="{{ url_for('table_raw', case_id=case.id, slot=slot) }}">下载 CSV</a>
+        </div>
+      </div>
+    {% endfor %}
+  </div>
+  <p class="muted small">更正规则：替换单表后立即重算并<b>替换整份解释</b>；若新旧任一端算不通或重算失败，本次更正会被拒收并回滚，原表与原结果保持不变。</p>
+</section>
+
+{% endif %}
+{% endblock %}

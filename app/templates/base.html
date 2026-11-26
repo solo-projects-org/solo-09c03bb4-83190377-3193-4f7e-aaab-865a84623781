@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}购电排放修订分摊盘查台{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+<header class="topbar">
+  <div class="container topbar-inner">
+    <a class="brand" href="{{ url_for('index') }}">
+      <span class="brand-mark">碳</span>
+      <span>
+        <span class="brand-title">购电排放修订分摊盘查台</span>
+        <span class="brand-sub">电量 · 归属 · 因子 三表旧→新换入顺序的差额归因</span>
+      </span>
+    </a>
+    <nav class="topnav">
+      <a href="{{ url_for('index') }}">上传 / 案例列表</a>
+    </nav>
+  </div>
+</header>
+
+<main class="container main">
+  {% with messages = get_flashed_messages(with_categories=true) %}
+    {% if messages %}
+      <div class="flashes">
+        {% for category, message in messages %}
+          <div class="flash flash-{{ category }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+    {% endif %}
+  {% endwith %}
+  {% block content %}{% endblock %}
+</main>
+
+<footer class="footer">
+  <div class="container">
+    算法：枚举 3!=6 种换表顺序，仅保留路径上电、归属、因子全部找得齐的可用顺序；
+    每张表取其在可用顺序中换入边际差额的平均值。数据保存在本机 SQLite。
+  </div>
+</footer>
+</body>
+</html>

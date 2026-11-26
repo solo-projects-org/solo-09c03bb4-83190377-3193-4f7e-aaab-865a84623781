@@ -1,0 +1,92 @@
+{% extends "base.html" %}
+{% block content %}
+
+<section class="method-strip">
+  <div><b>怎么算：</b>排放 = Σ 电量 × 所属省因子。三张表（电量 Q / 归属 A / 因子 F）各有旧、新两份，
+  每张表从旧到新只换一次，共 6 种换入顺序。某顺序的每一步都能为每条电量找齐归属省和因子，才算<b>可用顺序</b>。
+  新旧端点总差 = 新总排放 − 旧总排放；每张表的贡献 = 它在所有可用顺序中“换入瞬间差额”的平均值。
+  没有可用顺序时不分摊，只列对不上的组合与缺项。</div>
+</section>
+
+{% if upload_error %}
+  <div class="alert alert-error">
+    <b>上传未被接受：</b>{{ upload_error }}
+  </div>
+{% endif %}
+
+<div class="grid-2">
+  <section class="card">
+    <h2>① 上传修订前后的六份 CSV</h2>
+    <p class="muted">每张表两列即可，支持常见中英文表头（表号/电量、表号/省份、省份/排放因子），UTF-8 或 GBK 编码。</p>
+    <form action="{{ url_for('upload_cases') }}" method="post" enctype="multipart/form-data" class="upload-form">
+      <label class="case-name">案例名称（可选）
+        <input type="text" name="case_name" value="{{ form_name or '' }}" placeholder="例如：2026年X月购电排放修订">
+      </label>
+      <div class="file-grid">
+        {% for slot in slots %}
+          <label class="file-cell file-{{ slot.split('_')[1] }}">
+            <span class="file-cell-title">{{ slot_labels[slot] }}</span>
+            <input type="file" name="{{ slot }}" accept=".csv,text/csv" required>
+          </label>
+        {% endfor %}
+      </div>
+      <button type="submit" class="btn btn-primary btn-lg">上传六份并计算</button>
+    </form>
+  </section>
+
+  <section class="card">
+    <h2>② 没有文件？先载入网页样例试跑</h2>
+    <div class="sample-list">
+      {% for key, meta in sample_sets.items() %}
+        <form action="{{ url_for('load_sample', sample_key=key) }}" method="post" class="sample-item">
+          <div class="sample-meta">
+            <div class="sample-title">{{ meta.title }}</div>
+            <div class="muted small">{{ meta.description }}</div>
+          </div>
+          <button type="submit" class="btn btn-ghost">载入</button>
+        </form>
+      {% endfor %}
+    </div>
+  </section>
+</div>
+
+<section class="card">
+  <h2>已保存到 SQLite 的案例</h2>
+  {% if cases %}
+  <div class="table-scroll">
+    <table class="data-table">
+      <thead>
+        <tr><th>#</th><th>名称</th><th>来源样例</th><th>创建时间</th><th>旧→新总差</th><th>可用顺序</th><th>端点</th><th></th></tr>
+      </thead>
+      <tbody>
+        {% for c in cases %}
+        <tr>
+          <td>{{ c.id }}</td>
+          <td><a href="{{ url_for('case_detail', case_id=c.id) }}"><b>{{ c.name }}</b></a></td>
+          <td>{% if c.sample_set %}<span class="tag">{{ c.sample_set }}</span>{% else %}—{% endif %}</td>
+          <td class="nowrap muted">{{ c.created_at }}</td>
+          <td class="num">
+            {% if c.total_delta is not none %}
+              {% set cd = c.total_delta | decimal %}
+              <span class="{{ 'delta-up' if cd > 0 else ('delta-down' if cd < 0 else '') }}">
+                {{ c.total_delta | fmt }}
+              </span>
+            {% else %}<span class="badge badge-bad">算不通</span>{% endif %}
+          </td>
+          <td class="num">
+            {% if c.usable_count > 0 %}<span class="badge badge-ok">{{ c.usable_count }} / 6</span>
+            {% else %}<span class="badge badge-warn">0 / 6 不分摊</span>{% endif %}
+          </td>
+          <td>{% if c.endpoints_ok %}<span class="badge badge-ok">正常</span>{% else %}<span class="badge badge-bad">有缺项</span>{% endif %}</td>
+          <td class="nowrap"><a class="btn btn-small" href="{{ url_for('case_detail', case_id=c.id) }}">打开</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+    <p class="empty">还没有案例。请上传六份 CSV，或点击右侧“载入”样例。</p>
+  {% endif %}
+</section>
+
+{% endblock %}
