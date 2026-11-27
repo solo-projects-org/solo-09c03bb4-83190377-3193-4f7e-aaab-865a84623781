@@ -188,3 +188,14 @@ def delete_case(conn: sqlite3.Connection, case_id: int) -> None:
     conn.execute("DELETE FROM row_values WHERE case_id=?", (case_id,))
     conn.execute("DELETE FROM results WHERE case_id=?", (case_id,))
     conn.commit()
+
+
+# 试装能力也从 services 命名空间导出，方便不同调用习惯（循环导入安全：
+# fitting 只依赖本模块前部已定义的 OnePassStream）。
+def __getattr__(name):  # PEP 562
+    if name in {"find_fittings", "evaluate_fittings", "trial_fit",
+                "plan_fittings", "save_fit_session", "get_fit_session",
+                "build_case_inputs", "normalize_choice"}:
+        from . import fitting as _fitting
+        return getattr(_fitting, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

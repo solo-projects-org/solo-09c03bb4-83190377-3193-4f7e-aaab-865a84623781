@@ -14,6 +14,48 @@
   </div>
 {% endif %}
 
+<section class="card fit-home-hero" id="fit">
+  <div class="fit-home-head">
+    <h2 style="margin:0">★ 新功能：文件没标修订前后？先<a href="{{ url_for('fit_center') }}">「试装」</a>辨认，再确认建案例</h2>
+    <div class="muted small">
+      电量 / 归属 / 因子 <b>各两份</b>、共六份未标新旧的 CSV，再填入已核定的修订前、后排放总量。
+      系统枚举每类“哪份算修订前”的 8 种装法，只有两端都算得通且分别与核定总量<b>精确相等</b>才算候选；
+      总量相同但文件不同的装法分开列；没有候选会提示“两端无法同时对上”，不建案例。
+      <a href="{{ url_for('fit_center') }}">进入完整试装页 / 试装样例 →</a>
+    </div>
+  </div>
+  <form action="{{ url_for('fit_center') }}" method="post" enctype="multipart/form-data"
+        class="upload-form fit-home-form">
+    <input type="hidden" name="from_index" value="1">
+    <div class="file-grid fit-home-grid">
+      <label class="file-cell file-q">
+        <span class="file-cell-title">电量表两份（不分新旧）</span>
+        <input type="file" name="q_0" accept=".csv,text/csv" required>
+        <input type="file" name="q_1" accept=".csv,text/csv" required>
+      </label>
+      <label class="file-cell file-a">
+        <span class="file-cell-title">归属表两份（不分新旧）</span>
+        <input type="file" name="a_0" accept=".csv,text/csv" required>
+        <input type="file" name="a_1" accept=".csv,text/csv" required>
+      </label>
+      <label class="file-cell file-f">
+        <span class="file-cell-title">因子表两份（不分新旧）</span>
+        <input type="file" name="f_0" accept=".csv,text/csv" required>
+        <input type="file" name="f_1" accept=".csv,text/csv" required>
+      </label>
+    </div>
+    <div class="fit-home-totals">
+      <label>已核定修订前总量
+        <input type="text" name="old_total" inputmode="decimal" placeholder="如 300" required>
+      </label>
+      <label>已核定修订后总量
+        <input type="text" name="new_total" inputmode="decimal" placeholder="如 580" required>
+      </label>
+      <button type="submit" class="btn btn-primary btn-lg">开始试装</button>
+    </div>
+  </form>
+</section>
+
 <div class="grid-2">
   <section class="card">
     <h2>① 上传修订前后的六份 CSV</h2>

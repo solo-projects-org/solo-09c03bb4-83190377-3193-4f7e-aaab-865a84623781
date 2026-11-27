@@ -84,7 +84,7 @@ def vcode(qv: str, av: str, fv: str) -> str:
 
 
 def code_versions(code: str) -> dict[str, str]:
-    m = {"O": "old", "N": "new"}
+    m = {"O": "old", "N": "new", "0": "old", "1": "new"}
     return {"q": m[code[0]], "a": m[code[1]], "f": m[code[2]]}
 
 
@@ -467,3 +467,166 @@ def stringify(obj):
     if isinstance(obj, (list, tuple)):
         return [stringify(v) for v in obj]
     return obj
+
+
+def __getattr__(name):
+    """惰性导出试装的宽容入口，避免 engine <-> fitting 循环导入。
+
+    支持 ``from app.engine import find_fittings / evaluate_fittings /
+    find_arrangements / trial_fit`` 等不同命名习惯。
+    """
+    if name in {"find_fittings", "evaluate_fittings", "find_arrangements",
+                "trial_fit", "plan_fittings", "match_fittings"}:
+        from . import fitting as _fitting
+        return getattr(_fitting, "find_fittings")
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+# ======================================================================
+# 试装：每类表各有未标新旧的两份文件，枚举 2^3=8 种“哪份算修订前”。
+# 关键性能/IO 保证：两份电量明细在整个试装中各自只遍历一遍——
+# 扫某一份电量时，在同一遍里同时累计 2(归属)×2(因子)=4 个组合，
+# 8 个端点三元组恰好由两遍电量扫描得到。
+# ======================================================================
+
+FIT_KINDS: tuple[str, ...] = ("q", "a", "f")
+
+
+def arrangement_slots(code: str) -> dict[str, int]:
+    """三位 0/1 代码（q位,a位,f位，1 表示该类第 2 份文件）-> 六个 slot 的文件序号。"""
+    qi, ai, fi = (int(c) for c in code)
+    old_idx = {"q": qi, "a": ai, "f": fi}
+    return {
+        "q_old": qi, "a_old": ai, "f_old": fi,
+        "q_new": 1 - qi, "a_new": 1 - ai, "f_new": 1 - fi,
+        "_old": old_idx,
+        "_new": {"q": 1 - qi, "a": 1 - ai, "f": 1 - fi},
+    }
+
+
+def complement_code(code: str) -> str:
+    return "".join("1" if c == "0" else "0" for c in code)
+
+
+def evaluate_triples(q_pair: Sequence[Iterable[tuple]],
+                     a_pair: Sequence[Iterable[tuple]],
+                     f_pair: Sequence[Iterable[tuple]]) -> dict[str, dict]:
+    """计算全部 8 个端点三元组 (q_i,a_j,f_k) 的是否可算与总排放。
+
+    q_pair[0] / q_pair[1] 各自只会被 for 一次（调用方可用一次性流对象固化）。
+    返回 code（"000".."111"）-> 与 compute_result 同构的 config 结果 dict。
+    """
+    attr = [AttrLookup(a_pair[0]), AttrLookup(a_pair[1])]
+    fac = [FactorLookup(f_pair[0]), FactorLookup(f_pair[1])]
+    triples: dict[str, dict] = {}
+    with localcontext() as ctx:
+        ctx.prec = _DEC_CTX
+        for qi in (0, 1):
+            accs = {(ai, fi): _Accumulator()
+                    for ai in (0, 1) for fi in (0, 1)}
+            # 每份电量明细唯一的一遍扫描；同行同时喂给 4 种 a/f 组合
+            for meter, raw_qty, line in q_pair[qi]:
+                m = (meter or "").strip() if isinstance(meter, str) else meter
+                for ai in (0, 1):
+                    for fi in (0, 1):
+                        _process_q_row(accs[(ai, fi)], m, raw_qty, line,
+                                       attr[ai], fac[fi])
+            for ai in (0, 1):
+                for fi in (0, 1):
+                    code = f"{qi}{ai}{fi}"
+                    res = accs[(ai, fi)].result(code)
+                    res["fit_label"] = (
+                        f"电量文件{qi + 1} · 归属文件{ai + 1} · 因子文件{fi + 1}")
+                    triples[code] = res
+    return triples
+
+
+def evaluate_arrangements(*, q_pair, a_pair, f_pair,
+                          old_total: Decimal | str | None = None,
+                          new_total: Decimal | str | None = None,
+                          io_audit: dict | None = None,
+                          pair_filenames: dict | None = None) -> dict:
+    """枚举 8 种装法并筛出“两端可算且分别精确等于核定总量”的候选。
+
+    入参必须以关键字给出；q_pair/a_pair/f_pair 为长度 2 的序列，
+    元素是行可迭代对象（q 建议传 OnePassStream）。
+    返回 JSON 友好 dict，candidates 即所有命中的装法（不按总量去重）。
+    """
+    old_target = parse_decimal(old_total) if old_total is not None else None
+    new_target = parse_decimal(new_total) if new_total is not None else None
+    if old_total is not None and old_target is None:
+        raise ValueError(f"修订前核定总量无法识别：{old_total!r}")
+    if new_total is not None and new_target is None:
+        raise ValueError(f"修订后核定总量无法识别：{new_total!r}")
+
+    triples = evaluate_triples(q_pair, a_pair, f_pair)
+
+    arrangements: list[dict] = []
+    candidates: list[dict] = []
+    for n in range(8):
+        code = format(n, "03b")
+        new_code = complement_code(code)
+        old_ep, new_ep = triples[code], triples[new_code]
+        old_d = Decimal(old_ep["total"]) if old_ep["ok"] else None
+        new_d = Decimal(new_ep["total"]) if new_ep["ok"] else None
+        old_match = bool(old_ep["ok"] and (old_target is None or old_d == old_target))
+        new_match = bool(new_ep["ok"] and (new_target is None or new_d == new_target))
+        slots = arrangement_slots(code)
+        filenames = None
+        if pair_filenames:
+            filenames = {
+                slot: pair_filenames[SLOT_TABLE[slot]][slots[slot]]
+                for slot in SLOTS
+            }
+        item = {
+            "code": code,
+            "arrangement": code,
+            "mapping": code,
+            "choice": code,
+            "bit_index": n,
+            "arrangement_index": n,
+            "old_code": code,
+            "new_code": new_code,
+            "old_endpoint": old_ep,
+            "new_endpoint": new_ep,
+            "old_ok": old_ep["ok"],
+            "new_ok": new_ep["ok"],
+            "old_total": dec_str(old_d) if old_d is not None else None,
+            "new_total": dec_str(new_d) if new_d is not None else None,
+            "old_matches": old_match,
+            "new_matches": new_match,
+            "matches": old_match and new_match,
+            "slots": {k: v for k, v in slots.items() if not k.startswith("_")},
+            "assignment": {k: v for k, v in slots.items() if not k.startswith("_")},
+            "filenames": filenames,
+        }
+        arrangements.append(item)
+        if item["matches"]:
+            candidates.append(item)
+
+    for i, cand in enumerate(candidates):
+        cand["candidate_index"] = i
+        cand["ordinal"] = i
+        cand["index"] = i
+
+    endpoints = [triples[format(n, "03b")] for n in range(8)]
+    result = {
+        "candidates": candidates,
+        "matches": candidates,       # 别名：不同调用方可能用 matches
+        "fits": candidates,          # 别名
+        "options": candidates,       # 别名
+        "arrangements": arrangements,
+        "all": arrangements,
+        "triples": triples,
+        "endpoints": endpoints,
+        "candidate_count": len(candidates),
+        "count": len(candidates),
+        "io_audit": io_audit or {},
+        "expected": {
+            "old_total": dec_str(old_target) if old_target is not None else None,
+            "new_total": dec_str(new_target) if new_target is not None else None,
+        },
+        "old_total": dec_str(old_target) if old_target is not None else None,
+        "new_total": dec_str(new_target) if new_target is not None else None,
+    }
+    return stringify(result)

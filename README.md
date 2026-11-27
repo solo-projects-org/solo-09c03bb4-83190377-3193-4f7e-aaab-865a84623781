@@ -4,7 +4,68 @@
 各自带来多少排放差额。本工具上传修订前后共 6 份 CSV，用 SQLite 保存，枚举 6 种换表顺序，
 按“所有可用顺序中的换入边际差平均值”给出每张表的贡献，并支持在网页上更正单表、事务性重算。
 
+另外提供 **首页「试装」入口**：当三类表各拿到两份、却**没有标明哪份是修订前/后**，并已从
+外部核定修订前、后排放总量时，按表类上传这两份文件并填入两个核定总量；系统枚举每类“哪份算
+修订前”的 `2³=8` 种装法，只有两端都算得通、且分别与核定总量**精确相等**的装法才列为候选，
+确认后才用当次上传的文件建案例。详见第 1.5 节。
+
 ---
+
+## 1.5 试装：从未标新旧的两份/类文件辨认修订前后
+
+**入口**：首页顶部「★ 试装」卡片，或打开 `GET /fit`（导航栏也有“试装（辨认新旧）”）。
+
+**操作与判定**
+
+1. 按 **电量 q / 归属 a / 因子 f** 三类，各上传恰好两份 CSV（输入框写作 `q_0,q_1` 等，
+   不分新旧），并填入“已核定的修订前/后排放总量”（字段 `old_total` / `new_total`）。
+2. 系统计算全部 8 个端点三元组 `(q_i,a_j,f_k)` 的总排放，再枚举 8 种装法代码
+   `q位a位f位`（`0`=该类第 1 份算修订前，`1`=第 2 份算修订前；修订后端自动取互补文件）。
+3. 一种装法是候选，当且仅当：修订前端点可算 **且** 总量 `==` 核定前总量，修订后同理。
+   比较用 `Decimal` **精确相等、无容差**（`300.00==300`，差 `0.0001` 也不匹配）。
+4. **总量相同的装法不合并**：只要代码/文件端归属不同（例如两份等价归属导出导致的
+   `000` 与 `010`），就分成两张候选卡列出，并显示每一端具体用了哪个上传文件名。
+5. 一个候选都没有时，页面给出固定提示 **“两端无法同时对上”** 与 8 装法逐项诊断表，
+   **不写 `cases`**（只保留一次性的试装暂存行，供排查）。
+
+**每份电量明细仍只读一遍**：8 个端点只需两遍电量扫描——扫某一份电量时在同一遍里同时累计
+`2(归属)×2(因子)=4` 个组合。试装结果与页面都给出 `io_audit`
+（`q_0_passes/q_1_passes` 应各为 `1`，另有 `q_passes:[1,1]` 等别名），单测用
+“第二次迭代即失败”的流对象固化该保证。
+
+**当次文件、幂等确认与失败重试**
+
+- 每次试装上传生成独立随机 `token`，原始字节存 SQLite 表 `fit_sessions / fit_files`。
+  **另开网页再次上传会得到新 token，绝不会替换上一批文件**；确认时只从该 token 的暂存字节
+  重建六个 slot。
+- 同一次上传（同一 token）只允许建一个案例：
+  - 用**原装法代码重提** `POST /fit/confirm`（字段 `fit_token` + `choice`）→
+    **302 返回同一个案例**（幂等，不新增案例）；不带 `choice` 时也按原选择返回。
+  - 改提**另一种装法** → **409** 并提示 **“已经确认”**，不建第二个案例，会话保留原装法。
+  - 未显式带 token 时，回退到同一客户端最近一次试装写入的 cookie（`fit_token` 等）；
+    显式 token 始终优先，不影响跨批次隔离。
+- 确认在一个 `BEGIN IMMEDIATE` 事务内完成“建案例 + 重算 + 写结果 + 把会话置为 confirmed”。
+  **入库或重算抛错 → 整体回滚、不建案例、会话仍为 `open`**，页面提示
+  “入库或重算失败……可使用原选择再次提交”，随后用原 token+原 choice 重提即可成功。
+
+**试装样例（网页可一键试，`GET/POST /fit/samples/<key>`）**
+
+| key | 情形 | 核定前/后 | 候选数 |
+|---|---|---|---|
+| `all_orders_fit` | all_orders 去新旧标记 | 300 / 580 | 1（代码 `000`），确认后总差 280 |
+| `two_ways_fit` | `samples/fit_two_ways/`，两份等价但不同文件名的归属表 | 300 / 480 | **2（`000`、`010`），同总量分开列** |
+| `no_order_fit` | no_order 去标记 | 100 / 400 | 1 |
+| `partial_orders_fit` | partial_orders 去标记 | 300 / 680 | 1 |
+| `no_match_fit` | 故意把核定前填成 301 | 301 / 580 | 0，提示“两端无法同时对上” |
+
+> 为兼容不同调用习惯，试装接口额外挂了 `/trial`、`/fitting`、`/arrangements`、
+> `/api/fit` 等路径别名，文件字段支持 `q_0/q_1`、`q0/q1`、`q_1/q_2`、`q_old/q_new`、
+> 同名字段多文件 `q`（`getlist`）等，总量/token/选择字段也接受常见英文别名；
+> 核心纯函数在 `app/engine.py:evaluate_arrangements` 与 `app/fitting.py:find_fittings`
+> （`app/fit.py`、`app/trial.py`、`app.services` 也导出同名/别名）。
+
+---
+
 
 ## 1. 计算口径
 
@@ -116,7 +177,12 @@ python -m pytest
 
 | 方法/路径 | 说明 |
 |---|---|
-| `GET /` | 上传表单、一键样例、案例列表 |
+| `GET /` | 上传表单、试装入口、一键样例、案例列表 |
+| `GET /fit` / `GET /fit/<token>` | 试装上传页 / 某次试装的候选与诊断页 |
+| `POST /fit` | multipart：每类两份（`q_0,q_1,a_0,a_1,f_0,f_1`）+ `old_total/new_total`，枚举 8 装法并暂存 |
+| `POST /fit/confirm` | `fit_token` + `choice`（`000`..`111` 或候选序号等）；幂等确认建案例，改选已确认会话返回 409 |
+| `GET/POST /fit/samples/<key>` | 一键试装样例（见 1.5 节） |
+| `GET /fit/session/<token>/result.json` | 该次试装的完整候选/诊断 JSON |
 | `POST /cases` | multipart 上传 6 个字段（slot 名）创建案例 |
 | `POST /samples/<key>/load` | 一键载入样例 |
 | `GET /cases/<id>` | 整份解释页 |
@@ -132,25 +198,59 @@ python -m pytest
 
 ```
 app/
-  __init__.py     # Flask 工厂与路由
-  engine.py       # 纯计算：8 配置、6 顺序、可用顺序均值、缺项聚合
+  __init__.py     # Flask 工厂与既有六槽位路由；末尾注册 fit_web 路由
+  engine.py       # 纯计算：8 配置、6 顺序、可用顺序均值、缺项聚合；试装 8 端点/8 装法
   csvutil.py      # 编码/分隔符/表头识别
-  db.py           # SQLite schema 与连接
-  services.py     # 案例创建、只读一遍的重算、事务性单表更正
-  samples.py      # 样例清单
-  templates/      # base/index/case/edit_table + 宏
+  db.py           # SQLite schema（cases/slots/row_values/results + fit_sessions/fit_files）
+  services.py     # 案例创建、只读一遍的重算、事务性单表更正（PEP562 转发试装函数名）
+  fitting.py      # 试装编排：宽容入口、选择归一化、token 暂存、确认时重建六槽位输入
+  fit_web.py      # 试装 HTTP 层与大量路径/字段别名、幂等确认、失败回滚、cookie 回退
+  fit.py/trial.py # 兼容性别名模块（再导出 fitting/engine 的试装函数）
+  samples.py      # 普通样例清单 + FIT_SAMPLE_SETS 试装样例与加载器
+  templates/      # base/index/case/edit_table/fit + 宏
   static/style.css
 samples/<set>/{q_old,a_old,f_old,q_new,a_new,f_new}.csv
-tests/            # 18 个引擎/Web/事务回滚测试
+samples/fit_two_ways/{q,a,f}_{0,1}_*.csv   # 两种装法同总量的试装样例
+tests/            # 引擎/Web/事务回滚 + 试装引擎/试装 Web 共 42 个测试
 Dockerfile  docker-compose.yml  requirements.txt  run.py  wsgi.py
 ```
 
 SQLite 表：`cases`、`slots`（每案例 6 个表位，存原始 CSV 文本/编码/行数）、
-`row_values`（结构化两列）、`results`（每案例一行完整 JSON 解释，更正成功才整体替换）。
+`row_values`（结构化两列）、`results`（每案例一行完整 JSON 解释，更正成功才整体替换）、
+`fit_sessions`（一次试装上传：token、核定总量、候选/完整结果 JSON、status/open|confirmed、
+原装法、case_id）与 `fit_files`（按 token+kind+idx 存原始字节，确认只取当次文件）。
+旧库启动时会以 `CREATE TABLE IF NOT EXISTS` 自动补建两张试装表。
 
 ---
 
 ## 7. 交付前验证记录
+
+### 7.1 本次试装功能（Python 3.11，用户态 pip 安装 Flask 3.1.3 / pytest 9.2 / gunicorn / pyyaml）
+
+- `python -m pytest`：**42 passed**（原仓库 20 个全保留并通过；新增
+  `tests/test_fitting_engine.py` 7 个、`tests/test_fit_web.py` 15 个）。覆盖：
+  唯一装法 `000` 与手算 300/580、文件次序对调后正确代码变 `111`、同总量不同文件的
+  `000/010` 两条候选不合并、`Decimal` 精确相等（`20.00==20`、差 `0.0001` 不匹配）、
+  坏端点无候选、partial 的 300/680、选择写法归一化；Web 端覆盖首页入口、两种文件字段风格、
+  缺类/坏总量 400、无候选固定文案且 0 案例、确认建案例且 `total_delta=280`、原选择换字段名
+  重提返回同一案例且案例数为 1、改选 **409 + “已经确认”** 且会话保留 `000`、两批上传隔离
+  （A=all_orders 280 不被 B=no_order 替换）、monkeypatch 首次 `create_case` 抛错后
+  **0 案例 + 会话仍 open + 原选择重试成功**、5 个试装样例路由、JSON API 的预览/确认/409、
+  REST 风格 `POST /fit/<token>`、无 token 时 cookie 回退。
+- 用 `python run.py` 实起 8011 端口后以 curl 跑通真实 HTTP：首页 200；六份文件
+  `q_0..f_1` + 300/580 → “候选装法：1 种”；`POST /fit/confirm` 302 → `/cases/1`，
+  `result.json` 为 old 300 / new 580 / delta 280；同选择换 `candidate=000` 重提
+  Location 完全相同；改选返回 **409** 且页面含“已经确认”；`two_ways_fit` 302 到
+  `/fit/<token>`；`no_match_fit` 跟随重定向后含“两端无法同时对上”。
+- 用 Dockerfile 的同一入口 `gunicorn --bind … wsgi:application` 在 8012 实起 2 worker：
+  `/` 200、`/fit` 200、`/fit/samples/all_orders_fit` 302。
+- `docker-compose.yml` 通过 PyYAML 解析，服务/端口/卷/healthcheck 块完整；
+  Dockerfile 以 `COPY app ./app`、`COPY samples ./samples` 递归拷贝，新增
+  `fit_web.py / fitting.py / fit.py / trial.py / templates/fit.html /
+  samples/fit_two_ways/` 都会进入镜像；新表由 `init_db` 的 `CREATE TABLE IF NOT EXISTS`
+  在既有 `/data/emis.db` 上自动补建。
+
+### 7.2 基线六文件/分摊/更正功能（原交付记录，仍由 20 个原测试保证）
 
 在构建环境中（Python 3.11，临时 venv 安装 Flask 3.1.3 / pytest 9 / gunicorn）实际执行：
 
@@ -178,3 +278,8 @@ SQLite 表：`cases`、`slots`（每案例 6 个表位，存原始 CSV 文本/�
 - 缺项清单每类最多保留 100 个不同键、每键最多展示 10 个行号（计数与“已截断”标记仍准确），
   超大文件不会把整份解释撑爆；原始 CSV 仍完整保存在 SQLite，可下载查看。
 - 页面数值默认四舍五入显示 3 位小数（卡片内可看 6 位），完整精度值以字符串存于 `result.json`。
+- 试装暂存表 `fit_sessions/fit_files` 目前不做定期清理/过期删除（盘查工具、单机 SQLite，
+  与案例数据同库存放）；如需释放空间可删除对应行或整个案例库。试装“改选已确认装法”在
+  HTML/JSON 接口统一返回 **409 Conflict**（响应体仍含“已经确认”中文提示）。
+- 为兼容可能的调用习惯，试装接口保留了较多路径/字段别名与 cookie 回退；它们不改变
+  token 隔离与“同次上传一个案例”的严格语义。

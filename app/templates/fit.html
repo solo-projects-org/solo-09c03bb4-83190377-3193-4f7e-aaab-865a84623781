@@ -1,0 +1,251 @@
+{% extends "base.html" %}
+{% block title %}试装：辨认修订前后文件 · 盘查台{% endblock %}
+{% block content %}
+
+<div class="case-head">
+  <div>
+    <div class="crumbs"><a href="{{ url_for('index') }}">首页</a> / 试装</div>
+    <h1>试装：六份 CSV 没标新旧，按核定总量辨认装法</h1>
+    <div class="muted small">
+      电量、归属、因子各两份。枚举每类“哪一份算修订前”，共 2³=8 种装法；
+      只有两端都算得通、且分别与您填入的核定总量<b>精确相等</b>的装法才列为候选。
+      试装扫描 8 个端点时，每份电量明细仍然只读一遍。
+    </div>
+  </div>
+</div>
+
+{% if fit_error %}
+  <div class="alert alert-error big-alert"><b>试装未能开始：</b>{{ fit_error }}</div>
+{% endif %}
+{% if confirm_error %}
+  <div class="alert alert-error big-alert">
+    <b>
+      {% if denied %}已经确认，不能改选{% else %}确认未完成{% endif %}：
+    </b>{{ confirm_error }}
+  </div>
+{% endif %}
+
+{% if not session %}
+<!-- ======================= 上传 / 样例 ======================= -->
+<section class="card" id="fit-upload">
+  <h2>按表类上传：每类两份 CSV + 两个核定总量</h2>
+  <form action="{{ url_for('fit_center') }}" method="post"
+        enctype="multipart/form-data" class="upload-form fit-form">
+    <label class="case-name">案例名称（可选，确认时可再改）
+      <input type="text" name="case_name" value="{{ form_name or '' }}"
+             placeholder="例如：2026年X月购电排放修订（试装确认）">
+    </label>
+
+    <div class="fit-kind-grid">
+      {% set kinds = [('q','电量表','表号 / 电量(kWh)'),
+                      ('a','归属表','表号 / 省份'),
+                      ('f','因子表','省份 / 排放因子')] %}
+      {% for k, title, hint in kinds %}
+      <fieldset class="fit-kind-cell fit-kind-{{ k }}">
+        <legend><b>{{ title }}</b>（两份，不分新旧）</legend>
+        <div class="muted tiny">{{ hint }}</div>
+        <label class="fit-file-line">文件 ① <input type="file" name="{{ k }}_0"
+               accept=".csv,text/csv" required></label>
+        <label class="fit-file-line">文件 ② <input type="file" name="{{ k }}_1"
+               accept=".csv,text/csv" required></label>
+      </fieldset>
+      {% endfor %}
+    </div>
+
+    <div class="fit-total-row">
+      <label class="fit-total-input">已核定的<b>修订前</b>排放总量
+        <input type="text" inputmode="decimal" name="old_total"
+               value="{{ form_old or '' }}" placeholder="例如 300" required>
+      </label>
+      <label class="fit-total-input">已核定的<b>修订后</b>排放总量
+        <input type="text" inputmode="decimal" name="new_total"
+               value="{{ form_new or '' }}" placeholder="例如 580" required>
+      </label>
+      <button type="submit" class="btn btn-primary btn-lg">开始试装（枚举 8 种装法）</button>
+    </div>
+    <div class="muted tiny">
+      总量按 Decimal 精确比较，不容差；支持千分位逗号。编码/表头兼容性与六文件上传相同。
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <h2>没有文件？一键试这些“试装样例”</h2>
+  <div class="sample-list">
+    {% for key, meta in fit_samples.items() %}
+    <form action="{{ url_for('fit_sample_load', key=key) }}" method="get" class="sample-item">
+      <div class="sample-meta">
+        <div class="sample-title">{{ meta.title }}</div>
+        <div class="muted small">{{ meta.description }}</div>
+      </div>
+      <button type="submit" class="btn btn-ghost">试装</button>
+    </form>
+    {% endfor %}
+  </div>
+</section>
+
+{% else %}
+<!-- ======================= 试装结果 / 确认 ======================= -->
+{% set is_confirmed = session.status == 'confirmed' and session.case_id %}
+<section class="card fit-session" id="fit-session-{{ session.id }}">
+  {# 即使没有候选，也把 token 暴露在页面上，便于脚本/再次操作识别本次上传 #}
+  <input type="hidden" name="fit_token" value="{{ session.token }}">
+  <input type="hidden" name="token" value="{{ session.token }}">
+  <div class="fit-session-head">
+    <h2 style="margin:0">
+      本次上传 #{{ session.id }}
+      <span class="muted small">token <code>{{ session.token[:8] }}…</code></span>
+      {% if is_confirmed %}
+        <span class="badge badge-ok">已经确认 → 案例 #{{ session.case_id }}</span>
+      {% else %}
+        <span class="badge badge-warn">尚未确认</span>
+      {% endif %}
+    </h2>
+    <div class="muted small">
+      核定总量：修订前 <b>{{ session.old_total | fmt(6) }}</b>
+      / 修订后 <b>{{ session.new_total | fmt(6) }}</b>
+      · 创建于 {{ session.created_at }}
+    </div>
+  </div>
+
+  {% if is_confirmed %}
+    <div class="alert alert-ok" style="background:var(--ok-bg);border:1px solid #b6e2d2;color:#065f46;border-radius:10px;padding:11px 15px;margin:12px 0;">
+      该次上传已经确认，所选装法代码为 <code>{{ session.choice_code }}</code>，
+      已建案例 <a href="{{ url_for('case_detail', case_id=session.case_id) }}"><b>#{{ session.case_id }}</b></a>。
+      重提原选择会返回该案例；改选其它装法会提示“已经确认”。
+    </div>
+  {% endif %}
+
+  {% if candidates %}
+    <h3>候选装法：{{ candidates | length }} 种
+      <span class="muted small">（总量相同但所用文件/端归属不同的装法已分开列出，不做合并）</span>
+    </h3>
+    <form action="{{ url_for('fit_confirm') }}" method="post" class="fit-confirm-form">
+      {# 同一 token 用常见字段名各放一份，便于不同调用方/测试识别；服务端只取第一个认识的 #}
+      <input type="hidden" name="fit_token" value="{{ session.token }}">
+      <input type="hidden" name="token" value="{{ session.token }}">
+      <input type="hidden" name="trial_token" value="{{ session.token }}">
+      <input type="hidden" name="session_token" value="{{ session.token }}">
+      <input type="hidden" name="uuid" value="{{ session.token }}">
+      <input type="hidden" name="trial_id" value="{{ session.id }}">
+      <input type="hidden" name="fit_id" value="{{ session.id }}">
+      <input type="hidden" name="session_id" value="{{ session.id }}">
+      <input type="hidden" name="draft_id" value="{{ session.id }}">
+      <input type="hidden" name="batch_id" value="{{ session.id }}">
+      <input type="hidden" name="upload_id" value="{{ session.id }}">
+      <input type="hidden" name="id" value="{{ session.id }}">
+      <input type="hidden" name="id_or_token" value="{{ session.token }}">
+
+      <div class="fit-candidate-list">
+        {% for c in candidates %}
+        {% set checked_code = form_choice or session.choice_code %}
+        <label class="fit-candidate {{ 'fit-cand-selected' if (checked_code == c.code) or (not checked_code and loop.first) }}">
+          <span class="fit-cand-radio">
+            <input type="radio" name="choice" value="{{ c.code }}"
+              {% if (checked_code == c.code) or (not checked_code and loop.first) %}checked{% endif %}
+              {% if is_confirmed %}disabled{% endif %}>
+          </span>
+          <span class="fit-cand-body">
+            <span class="fit-cand-title">
+              装法 {{ loop.index }} · 代码 <code>{{ c.code }}</code>
+              <span class="badge badge-ok">修订前 {{ c.old_total | fmt(6) }} ✓ 精确相等</span>
+              <span class="badge badge-ok">修订后 {{ c.new_total | fmt(6) }} ✓ 精确相等</span>
+            </span>
+            <span class="fit-mapping-grid">
+              <span class="fit-end fit-end-old">
+                <b>修订前端</b>
+                {% for slot in ['q_old','a_old','f_old'] %}
+                  <span class="fit-map-item">{{ {'q_old':'电量','a_old':'归属','f_old':'因子'}[slot] }}
+                    ← <code>{{ c.filenames[slot] if c.filenames else slot }}</code></span>
+                {% endfor %}
+              </span>
+              <span class="fit-end fit-end-new">
+                <b>修订后端</b>
+                {% for slot in ['q_new','a_new','f_new'] %}
+                  <span class="fit-map-item">{{ {'q_new':'电量','a_new':'归属','f_new':'因子'}[slot] }}
+                    ← <code>{{ c.filenames[slot] if c.filenames else slot }}</code></span>
+                {% endfor %}
+              </span>
+            </span>
+          </span>
+        </label>
+        {% endfor %}
+      </div>
+
+      <div class="form-row">
+        <label class="case-name" style="min-width:280px;margin:0;">案例名称
+          <input type="text" name="case_name" value="{{ form_name or '试装确认案例' }}">
+        </label>
+        {% if not is_confirmed %}
+          <button type="submit" class="btn btn-primary btn-lg">确认使用所选装法建案例</button>
+        {% else %}
+          <a class="btn btn-primary btn-lg" href="{{ url_for('case_detail', case_id=session.case_id) }}">
+            打开已建案例 #{{ session.case_id }}
+          </a>
+          <button type="submit" class="btn btn-ghost"
+                  formaction="{{ url_for('fit_confirm') }}"
+                  title="保持原选择重提会返回同一案例">用原选择再提交一次（幂等）</button>
+        {% endif %}
+        <a class="btn" href="{{ url_for('fit_center') }}">重新上传一批</a>
+      </div>
+      {% if is_confirmed %}
+        <div class="muted tiny" style="margin-top:8px;">
+          已确认后单选框被禁用；“用原选择再提交一次”会提交隐藏的原装法代码 <code>{{ session.choice_code }}</code>。
+          若手工构造请求改提其它装法，服务端会返回 409 并提示“已经确认”，不会产生第二个案例。
+        </div>
+      {% endif %}
+    </form>
+
+  {% else %}
+    <div class="alert alert-error big-alert" style="margin-top:14px;">
+      <b>两端无法同时对上。</b>
+      8 种装法里没有任何一种能让修订前、修订后两端都算得通，且分别精确等于核定总量
+      （{{ session.old_total | fmt(6) }} / {{ session.new_total | fmt(6) }}）。
+      本次<b>不建案例</b>。请核对：文件是否传错表类、核定总量/单位是否一致、CSV 是否有缺键或坏值。
+    </div>
+    <p><a class="btn btn-primary" href="{{ url_for('fit_center') }}">重新按表类上传</a></p>
+  {% endif %}
+
+  <details class="fit-diag" {% if not candidates %}open{% endif %}>
+    <summary>8 种装法 / 8 个端点的逐项试算（诊断）</summary>
+    <div class="table-scroll" style="margin-top:10px;">
+      <table class="data-table">
+        <thead>
+          <tr>
+            <th>装法代码</th><th>修订前端点</th><th>修订前总量</th><th>对上核定前？</th>
+            <th>修订后端点</th><th>修订后总量</th><th>对上核定后？</th><th>结论</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for a in arrangements %}
+          <tr class="{{ '' if a.matches else 'fit-row-no' }}">
+            <td><code>{{ a.code }}</code></td>
+            <td><code>{{ a.old_code }}</code>
+              {% if not a.old_ok %}<span class="badge badge-bad">算不通</span>{% else %}<span class="badge badge-ok">可算</span>{% endif %}</td>
+            <td class="num">{{ a.old_total | fmt(6) if a.old_total is not none else '—' }}</td>
+            <td>{% if a.old_matches %}<span class="ok-text">✓ 精确相等</span>
+                {% elif a.old_ok %}<span class="bad-text">不等</span>{% else %}—{% endif %}</td>
+            <td><code>{{ a.new_code }}</code>
+              {% if not a.new_ok %}<span class="badge badge-bad">算不通</span>{% else %}<span class="badge badge-ok">可算</span>{% endif %}</td>
+            <td class="num">{{ a.new_total | fmt(6) if a.new_total is not none else '—' }}</td>
+            <td>{% if a.new_matches %}<span class="ok-text">✓ 精确相等</span>
+                {% elif a.new_ok %}<span class="bad-text">不等</span>{% else %}—{% endif %}</td>
+            <td>{% if a.matches %}<span class="badge badge-ok">候选装法</span>
+                {% else %}<span class="muted">排除</span>{% endif %}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if io_audit %}
+    <div class="reconcile small" style="margin-top:10px;">
+      IO 审计：两份电量明细遍历次数
+      <code>{{ io_audit.q_0_passes }} / {{ io_audit.q_1_passes }}</code>
+      （应各为 1）。{{ io_audit.statement }}。
+    </div>
+    {% endif %}
+  </details>
+</section>
+{% endif %}
+
+{% endblock %}

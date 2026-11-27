@@ -29,6 +29,8 @@ def create_app(db_path: str | None = None) -> Flask:
     dbmod.init_app(app)
     _register_filters(app)
     _register_routes(app)
+    from .fit_web import register_fit_routes
+    register_fit_routes(app)
     return app
 
 

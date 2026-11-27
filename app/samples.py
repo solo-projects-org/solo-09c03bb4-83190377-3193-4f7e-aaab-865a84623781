@@ -42,3 +42,87 @@ def load_sample_set(key: str) -> tuple[dict, dict, dict]:
         tables[slot] = parse_csv_text(text, kind_of[slot], encoding="utf-8-sig")
         filenames[slot] = path.name
     return tables, raw_texts, filenames
+
+
+# 试装样例：每类表两份、未标新旧，外加两个“已核定总量”。
+# source=<已有标注样例> 时把 <k>_old/<k>_new 当作第 0/1 份；
+# dir=<目录> 时读取该目录下 <k>_0* / <k>_1* 各一份。
+FIT_SAMPLE_SETS = {
+    "all_orders_fit": {
+        "title": "试装样例 A：唯一装法（300 / 580）",
+        "description": "把“6 种顺序全部可用”的六份文件去掉新旧标记，并给出核定的修订前 300、修订后 580；8 种分配里只有 1 种两端同时精确对上。",
+        "source": "all_orders",
+        "old_total": "300",
+        "new_total": "580",
+        "case_name": "试装确认 · all_orders",
+    },
+    "two_ways_fit": {
+        "title": "试装样例 B：两种装法、总量相同但文件不同",
+        "description": "归属表的两份是不同文件名的等价导出，因此会有 2 种装法都对上 300 / 480；它们所用文件的端归属不同，必须分开列。",
+        "dir": "fit_two_ways",
+        "old_total": "300",
+        "new_total": "480",
+        "case_name": "试装确认 · 两种装法",
+    },
+    "no_order_fit": {
+        "title": "试装样例 C：表号整组替换（100 / 400）",
+        "description": "no_order 样例的六份文件去掉标记；只有正确配对能让两端算通并对上 100 / 400，中间组合仍全部对不上。",
+        "source": "no_order",
+        "old_total": "100",
+        "new_total": "400",
+        "case_name": "试装确认 · no_order",
+    },
+    "no_match_fit": {
+        "title": "试装样例 D：核定总量填错，无候选",
+        "description": "仍用 all_orders 的六份文件，但核定总量填成 301 / 580（修订前差 1）；没有任何装法能让两端同时精确对上，不应建案例。",
+        "source": "all_orders",
+        "old_total": "301",
+        "new_total": "580",
+        "case_name": "试装无候选（不会建案例）",
+    },
+    "partial_orders_fit": {
+        "title": "试装样例 E：partial_orders（300 / 680）",
+        "description": "partial_orders 样例去标记；正确装法两端为 300 与 680，确认后案例仍只有 3 种可用顺序。",
+        "source": "partial_orders",
+        "old_total": "300",
+        "new_total": "680",
+        "case_name": "试装确认 · partial_orders",
+    },
+}
+
+
+def _find_pair_file(base: Path, kind: str, idx: int) -> Path:
+    """在试装样例目录里找 <kind>_<idx>*.csv（允许后面带描述性文件名）。"""
+    direct = base / f"{kind}_{idx}.csv"
+    if direct.exists():
+        return direct
+    matches = sorted(base.glob(f"{kind}_{idx}_*.csv"))
+    if matches:
+        return matches[0]
+    raise FileNotFoundError(f"{base} 下找不到 {kind}_{idx} 份文件")
+
+
+def load_fit_sample(key: str):
+    """返回 (files_by_kind, old_total, new_total, case_name, meta)。
+
+    files_by_kind[kind] = [(data_bytes, filename), (data_bytes, filename)]
+    """
+    if key not in FIT_SAMPLE_SETS:
+        raise KeyError(key)
+    meta = FIT_SAMPLE_SETS[key]
+    files_by_kind: dict[str, list[tuple[bytes, str]]] = {
+        k: [] for k in ("q", "a", "f")}
+    if meta.get("source"):
+        src = SAMPLES_DIR / meta["source"]
+        for kind in ("q", "a", "f"):
+            for version in ("old", "new"):
+                p = src / f"{kind}_{version}.csv"
+                files_by_kind[kind].append((p.read_bytes(), p.name))
+    else:
+        base = SAMPLES_DIR / meta["dir"]
+        for kind in ("q", "a", "f"):
+            for idx in (0, 1):
+                p = _find_pair_file(base, kind, idx)
+                files_by_kind[kind].append((p.read_bytes(), p.name))
+    return (files_by_kind, meta["old_total"], meta["new_total"],
+            meta["case_name"], meta)
